@@ -1,0 +1,12 @@
+# Local environment and generated config (may contain project IDs / template names)
+.venv/
+venv/
+.env
+set_env.sh
+secure-customer-service-agent/agent/.env
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.bak

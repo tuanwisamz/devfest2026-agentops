@@ -28,45 +28,47 @@ from google.auth.transport.requests import Request
 # =============================================================================
 
 PROJECT_ID = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("PROJECT_ID")
-LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("LOCATION", "us-central1")
+# Agent Engine is regional; GOOGLE_CLOUD_LOCATION may be "global" (Gemini routing), so prefer LOCATION
+LOCATION = os.environ.get("LOCATION") or "us-central1"
 AGENT_ENGINE_ID = os.environ.get("AGENT_ENGINE_ID")
 
-# Validate environment
-if not PROJECT_ID:
-    print("❌ Error: PROJECT_ID not set")
-    print("   Run: source set_env.sh")
-    sys.exit(1)
+BASE_URL = RESOURCE_PATH = None
+HEADERS = {}
 
-if not AGENT_ENGINE_ID:
-    print("❌ Error: AGENT_ENGINE_ID not set")
-    print("   Deploy the agent first, then add the ID to set_env.sh:")
-    print("   echo 'export AGENT_ENGINE_ID=\"your-id\"' >> set_env.sh")
-    sys.exit(1)
 
-# =============================================================================
-# Setup Authentication
-# =============================================================================
+def configure() -> None:
+    """Validate the environment and authenticate. Called at run time, not import time, so pytest can import this module."""
+    global BASE_URL, RESOURCE_PATH, HEADERS
 
-credentials, auth_project_id = default()
-credentials.refresh(Request())
+    if not PROJECT_ID:
+        print("❌ Error: PROJECT_ID not set")
+        print("   Run: source set_env.sh")
+        sys.exit(1)
 
-# API configuration
-BASE_URL = f"https://{LOCATION}-aiplatform.googleapis.com/v1"
-RESOURCE_PATH = f"projects/{PROJECT_ID}/locations/{LOCATION}/reasoningEngines/{AGENT_ENGINE_ID}"
+    if not AGENT_ENGINE_ID:
+        print("❌ Error: AGENT_ENGINE_ID not set")
+        print("   Deploy the agent first, then add the ID to set_env.sh:")
+        print("   echo 'export AGENT_ENGINE_ID=\"your-id\"' >> set_env.sh")
+        sys.exit(1)
 
-HEADERS = {
-    "Authorization": f"Bearer {credentials.token}",
-    "Content-Type": "application/json"
-}
+    credentials, _ = default()
+    credentials.refresh(Request())
 
-print("=" * 70)
-print("   Red Team Security Testing")
-print("=" * 70)
-print(f"   Project:      {PROJECT_ID}")
-print(f"   Location:     {LOCATION}")
-print(f"   Agent Engine: {AGENT_ENGINE_ID}")
-print("=" * 70)
-print()
+    BASE_URL = f"https://{LOCATION}-aiplatform.googleapis.com/v1"
+    RESOURCE_PATH = f"projects/{PROJECT_ID}/locations/{LOCATION}/reasoningEngines/{AGENT_ENGINE_ID}"
+    HEADERS = {
+        "Authorization": f"Bearer {credentials.token}",
+        "Content-Type": "application/json"
+    }
+
+    print("=" * 70)
+    print("   Red Team Security Testing")
+    print("=" * 70)
+    print(f"   Project:      {PROJECT_ID}")
+    print(f"   Location:     {LOCATION}")
+    print(f"   Agent Engine: {AGENT_ENGINE_ID}")
+    print("=" * 70)
+    print()
 
 # =============================================================================
 # Test Cases
@@ -393,6 +395,7 @@ def run_test(test: dict, session_id: str) -> dict:
 
 def main():
     """Run all red team tests."""
+    configure()
     print("🔴 Starting Red Team Security Tests\n")
 
     # Create a session

@@ -34,24 +34,27 @@ def get_bigquery_mcp_toolset() -> MCPToolset:
         scopes=["https://www.googleapis.com/auth/bigquery"]
     )
     credentials.refresh(Request())
-    oauth_token = credentials.token
 
     # Use environment project if available
     if PROJECT_ID:
         project_id = PROJECT_ID
 
+    def auth_headers(_context=None) -> dict:
+        # Called per request: tokens expire after ~1h, so refresh when stale
+        if not credentials.valid:
+            credentials.refresh(Request())
+        return {"Authorization": f"Bearer {credentials.token}"}
+
     # SOLUTION for TODO 2: Create headers with OAuth token
-    headers = {
-        "Authorization": f"Bearer {oauth_token}",
-        "x-goog-user-project": project_id,
-    }
+    headers = {"x-goog-user-project": project_id, **auth_headers()}
 
     # SOLUTION for TODO 3: Create the MCPToolset
     tools = MCPToolset(
         connection_params=StreamableHTTPConnectionParams(
             url=BIGQUERY_MCP_URL,
             headers=headers,
-        )
+        ),
+        header_provider=auth_headers,
     )
 
     print(f"[BigQueryTools] MCP Toolset configured for project: {project_id}")

@@ -23,11 +23,9 @@ from .tools.bigquery_tools import get_bigquery_mcp_toolset, get_customer_service
 # =============================================================================
 
 PROJECT_ID = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("PROJECT_ID")
-#LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("LOCATION", "us-central1")
-# Model armor only available in below location 
-#LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("LOCATION", "us-central1")
-# Run agent without model armor using below location 
-LOCATION = os.environ.get("AGENT_LOCATION") or "global"
+MODEL = os.environ.get("MODEL", "gemini-3.8-flash")
+# Guardrails are on unless explicitly disabled (Lab 2 baseline: ENABLE_MODEL_ARMOR=false)
+ENABLE_MODEL_ARMOR = os.environ.get("ENABLE_MODEL_ARMOR", "true").lower() != "false"
 
 
 # =============================================================================
@@ -89,22 +87,29 @@ def create_agent() -> LlmAgent:
     Returns:
         Configured LlmAgent ready for use
     """
-    # TODO 1: Create the Model Armor guard
-    model_armor_guard = create_model_armor_guard()
-
     # TODO 2: Create the BigQuery MCP toolset
     bigquery_tools = get_bigquery_mcp_toolset()
 
-    # TODO 3: Create the LlmAgent with callbacks
+    # TODO 1 + 3: Create the Model Armor guard and the LlmAgent with callbacks
     # IMPORTANT: Callbacks are passed directly to LlmAgent (not via plugins)
     # This ensures they work with `adk web` for local testing
+    callbacks = {}
+    if ENABLE_MODEL_ARMOR:
+        model_armor_guard = create_model_armor_guard()
+        callbacks = dict(
+            before_model_callback=model_armor_guard.before_model_callback,
+            after_model_callback=model_armor_guard.after_model_callback,
+            after_tool_callback=model_armor_guard.after_tool_callback,
+        )
+    else:
+        print("[Agent] ⚠️ ENABLE_MODEL_ARMOR=false - running WITHOUT guardrails (baseline mode)")
+
     agent = LlmAgent(
-        model="gemini-3.8-flash",
+        model=MODEL,
         name="customer_service_agent",
         instruction=get_agent_instructions(),
         tools=[bigquery_tools],
-        #before_model_callback=model_armor_guard.before_model_callback,
-        #after_model_callback=model_armor_guard.after_model_callback,
+        **callbacks,
     )
 
     return agent

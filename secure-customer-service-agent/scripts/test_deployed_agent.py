@@ -29,7 +29,8 @@ from google.auth.transport.requests import Request
 # =============================================================================
 
 PROJECT_ID = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("PROJECT_ID")
-LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("LOCATION", "us-central1")
+# Agent Engine is regional; GOOGLE_CLOUD_LOCATION may be "global" (Gemini routing), so prefer LOCATION
+LOCATION = os.environ.get("LOCATION") or "us-central1"
 AGENT_ENGINE_ID = os.environ.get("AGENT_ENGINE_ID")
 
 # Validate environment

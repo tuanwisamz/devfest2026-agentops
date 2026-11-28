@@ -109,7 +109,7 @@ def create_agent() -> LlmAgent:
     # TODO 3: Create the LlmAgent with callbacks
     # =================================================================
     # Create an LlmAgent with:
-    # - model: Use Gemini (e.g., "gemini-2.5-flash")
+    # - model: Use Gemini (e.g., "gemini-3.8-flash", as in the README)
     # - name: "customer_service_agent"
     # - instruction: Use get_agent_instructions()
     # - tools: Include the BigQuery toolset

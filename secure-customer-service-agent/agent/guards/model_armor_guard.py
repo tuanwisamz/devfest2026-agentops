@@ -310,15 +310,14 @@ def create_model_armor_guard(
     Create a ModelArmorGuard with configuration from environment variables.
 
     Environment variables:
-        GOOGLE_CLOUD_PROJECT: GCP project ID
-        GOOGLE_CLOUD_LOCATION: Region (default: us-central1)
         TEMPLATE_NAME: Full Model Armor template resource name
+        MODEL_ARMOR_LOCATION: Model Armor region (not GOOGLE_CLOUD_LOCATION,
+            which is "global" for Gemini routing)
 
     Returns:
         Configured ModelArmorGuard instance
     """
-    project_id = project_id or os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("PROJECT_ID")
-    location = location or os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("LOCATION", "us-central1")
+    location = location or os.environ.get("MODEL_ARMOR_LOCATION", "us-central1")
     template_name = template_name or os.environ.get("TEMPLATE_NAME")
 
     if not template_name:

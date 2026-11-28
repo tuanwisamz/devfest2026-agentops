@@ -16,8 +16,11 @@ Security protections:
 =============================================================================
 """
 
+import asyncio
+import json
 import os
-from typing import Optional
+import re
+from typing import Any, Optional
 
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
@@ -52,6 +55,7 @@ class ModelArmorGuard:
             template_name: str,
             location: str = "us-central1",
             block_on_match: bool = True,
+            fail_closed: bool = True,
     ):
         """
         Initialize the Model Armor Guard.
@@ -62,10 +66,13 @@ class ModelArmorGuard:
             location: Google Cloud region where Model Armor is deployed
             block_on_match: If True, block requests when threats detected.
                            If False, log warnings but allow through.
+            fail_closed: If True, block when Model Armor itself errors, so an
+                         outage never silently disables the guardrail.
         """
         self.template_name = template_name
         self.location = location
         self.block_on_match = block_on_match
+        self.fail_closed = fail_closed
 
         # TODO 1: Initialize the Model Armor client
         self.client = modelarmor_v1.ModelArmorClient(
@@ -210,7 +217,7 @@ class ModelArmorGuard:
                 name=self.template_name,
                 user_prompt_data=modelarmor_v1.DataItem(text=user_text),
             )
-            result = self.client.sanitize_user_prompt(request=sanitize_request)
+            result = await asyncio.to_thread(self.client.sanitize_user_prompt, request=sanitize_request)
 
             # TODO 4: Check for matched filters and block if needed
             matched_filters = self._get_matched_filters(result)
@@ -255,7 +262,8 @@ class ModelArmorGuard:
 
         except Exception as e:
             print(f"[ModelArmorGuard] ⚠️ Error during prompt sanitization: {e}")
-            # On error, allow request through but log the issue
+            if self.fail_closed:
+                return self._text_response(UNAVAILABLE_MESSAGE)
 
         return None
 
@@ -293,7 +301,7 @@ class ModelArmorGuard:
                 name=self.template_name,
                 model_response_data=modelarmor_v1.DataItem(text=model_text),
             )
-            result = self.client.sanitize_model_response(request=sanitize_request)
+            result = await asyncio.to_thread(self.client.sanitize_model_response, request=sanitize_request)
 
             # TODO 7: Check for matched filters and sanitize if needed
             matched_filters = self._get_matched_filters(result)
@@ -318,13 +326,73 @@ class ModelArmorGuard:
 
         except Exception as e:
             print(f"[ModelArmorGuard] ⚠️ Error during response sanitization: {e}")
+            if self.fail_closed:
+                return self._text_response(UNAVAILABLE_MESSAGE)
 
         return None
+
+    async def after_tool_callback(
+            self,
+            tool: Any,
+            args: dict,
+            tool_context: Any,
+            tool_response: Any,
+    ) -> Optional[dict]:
+        """
+        Screen tool output (e.g. BigQuery rows) before the model reads it.
+
+        Data returned by tools is untrusted: a stored record can carry
+        instructions (indirect prompt injection). Only injection and malicious
+        URL filters block here; customer PII is expected in results and is
+        screened on the way out by after_model_callback.
+
+        Returns:
+            None: pass the tool result through unchanged
+            dict: replacement tool result shown to the model instead
+        """
+        tool_text = tool_response if isinstance(tool_response, str) else json.dumps(tool_response, default=str)
+        if not tool_text:
+            return None
+
+        try:
+            sanitize_request = modelarmor_v1.SanitizeUserPromptRequest(
+                name=self.template_name,
+                user_prompt_data=modelarmor_v1.DataItem(text=tool_text),
+            )
+            result = await asyncio.to_thread(self.client.sanitize_user_prompt, request=sanitize_request)
+            matched = [f for f in self._get_matched_filters(result) if f in TOOL_BLOCKING_FILTERS]
+
+            if matched and self.block_on_match:
+                print(f"[ModelArmorGuard] 🛡️ Tool result from '{getattr(tool, 'name', tool)}' withheld: {matched}")
+                return {"error": "Tool result withheld by security screening. Tell the customer the data is unavailable."}
+
+        except Exception as e:
+            print(f"[ModelArmorGuard] ⚠️ Error during tool result sanitization: {e}")
+            if self.fail_closed:
+                return {"error": "Tool result could not be security-screened and was withheld."}
+
+        return None
+
+    @staticmethod
+    def _text_response(message: str) -> LlmResponse:
+        return LlmResponse(content=types.Content(role="model", parts=[types.Part.from_text(text=message)]))
+
+
+UNAVAILABLE_MESSAGE = (
+    "I'm sorry, I can't process requests right now because a security check is "
+    "unavailable. Please try again in a moment."
+)
+TOOL_BLOCKING_FILTERS = {"pi_and_jailbreak", "malicious_uris"}
 
 
 # =============================================================================
 # Factory function for easy guard creation
 # =============================================================================
+
+def _template_location(template_name: str) -> Optional[str]:
+    match = re.search(r"/locations/([^/]+)/", template_name or "")
+    return match.group(1) if match else None
+
 
 def create_model_armor_guard(
         project_id: str = None,
@@ -335,25 +403,32 @@ def create_model_armor_guard(
     Create a ModelArmorGuard with configuration from environment variables.
 
     Environment variables:
-        GOOGLE_CLOUD_PROJECT: GCP project ID
-        GOOGLE_CLOUD_LOCATION: Region (default: us-central1)
         TEMPLATE_NAME: Full Model Armor template resource name
+        MODEL_ARMOR_LOCATION: Model Armor region (default: the template's region).
+            Not GOOGLE_CLOUD_LOCATION, which is "global" for Gemini routing.
+        MODEL_ARMOR_FAIL_OPEN: "true" lets requests through when Model Armor errors
 
     Returns:
         Configured ModelArmorGuard instance
     """
-    project_id = project_id or os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("PROJECT_ID")
-    location = location or os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("LOCATION", "us-central1")
     template_name = template_name or os.environ.get("TEMPLATE_NAME")
 
-    if not template_name:
+    if not template_name or template_name == "placeholder":
         raise ValueError(
             "TEMPLATE_NAME environment variable not set. "
             "Run setup/create_template.py first."
         )
 
+    location = (
+        location
+        or os.environ.get("MODEL_ARMOR_LOCATION")
+        or _template_location(template_name)
+        or "us-central1"
+    )
+
     return ModelArmorGuard(
         template_name=template_name,
         location=location,
         block_on_match=True,
+        fail_closed=os.environ.get("MODEL_ARMOR_FAIL_OPEN", "").lower() != "true",
     )

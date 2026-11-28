@@ -38,6 +38,30 @@ AGENT_ENGINE_ID = os.environ.get("AGENT_ENGINE_ID")  # For updates
 # Will be set during deployment
 agent_identity = None
 effective_identity = None  # From API response, used to construct agent_identity
+MODEL_ARMOR_LOCATION = os.environ.get("MODEL_ARMOR_LOCATION", "us-central1")
+
+
+def build_agent_identity(engine_id: str, api_identity: str = None) -> str:
+    """Return the principal:// identity, preferring the value the API returned."""
+    if api_identity:
+        return api_identity if api_identity.startswith("principal://") else f"principal://{api_identity}"
+
+    org_id = subprocess.run(
+        ["gcloud", "organizations", "list", "--format=value(ID)", "--limit=1"],
+        capture_output=True, text=True, timeout=30,
+    ).stdout.strip()
+    project_number = subprocess.run(
+        ["gcloud", "projects", "describe", PROJECT_ID, "--format=value(projectNumber)"],
+        capture_output=True, text=True, timeout=30,
+    ).stdout.strip()
+
+    # Projects without an organization use the proj- prefix (observed in recent API responses)
+    domain = f"org-{org_id}" if org_id else f"proj-{project_number}"
+    return (
+        f"principal://agents.global.{domain}.system.id.goog/resources/aiplatform/"
+        f"projects/{project_number}/locations/{LOCATION}/reasoningEngines/{engine_id}"
+    )
+
 
 # Validate
 print("=" * 70)
@@ -88,6 +112,8 @@ env_content = f"""# Runtime environment variables for Agent Engine
 GOOGLE_CLOUD_PROJECT={PROJECT_ID}
 GOOGLE_CLOUD_LOCATION={LOCATION}
 TEMPLATE_NAME={TEMPLATE_NAME}
+MODEL_ARMOR_LOCATION={MODEL_ARMOR_LOCATION}
+ENABLE_MODEL_ARMOR=true
 """
 
 with open(env_file_path, "w") as f:
@@ -238,35 +264,7 @@ print()
 # First, try to use the effective_identity from API response
 # Otherwise fall back to constructing it
 try:
-    if effective_identity:
-        # The API returns the identity without the "principal://" prefix
-        # Add it if not present
-        if effective_identity.startswith("principal://"):
-            agent_identity = effective_identity
-        else:
-            agent_identity = f"principal://{effective_identity}"
-    else:
-        # Fallback: construct the identity ourselves
-        # Get organization ID
-        result = subprocess.run(
-            ["gcloud", "organizations", "list", "--format=value(ID)", "--limit=1"],
-            capture_output=True, text=True, timeout=30
-        )
-        org_id = result.stdout.strip()
-
-        # Get project number
-        result = subprocess.run(
-            ["gcloud", "projects", "describe", PROJECT_ID, "--format=value(projectNumber)"],
-            capture_output=True, text=True, timeout=30
-        )
-        project_number = result.stdout.strip()
-
-        if org_id:
-            agent_identity = f"principal://agents.global.org-{org_id}.system.id.goog/resources/aiplatform/projects/{project_number}/locations/{LOCATION}/reasoningEngines/{agent_engine_id}"
-        else:
-            # No organization - try proj- first (observed in recent API responses)
-            agent_identity = f"principal://agents.global.proj-{project_number}.system.id.goog/resources/aiplatform/projects/{project_number}/locations/{LOCATION}/reasoningEngines/{agent_engine_id}"
-
+    agent_identity = build_agent_identity(agent_engine_id, effective_identity)
     print(f"   Agent Identity: {agent_identity}")
     print()
 
@@ -422,38 +420,7 @@ print("Phase 6: Verifying Agent Identity")
 # Only recompute if it wasn't set (e.g., Phase 4 failed)
 if not agent_identity or agent_identity.startswith("<"):
     try:
-        # First try to use effective_identity if it was captured
-        if effective_identity:
-            if effective_identity.startswith("principal://"):
-                agent_identity = effective_identity
-            else:
-                agent_identity = f"principal://{effective_identity}"
-        else:
-            # Fallback: construct it ourselves
-            # Get organization ID
-            result = subprocess.run(
-                ["gcloud", "organizations", "list", "--format=value(ID)", "--limit=1"],
-                capture_output=True, text=True, timeout=30
-            )
-            org_id = result.stdout.strip()
-
-            # Get project number
-            result = subprocess.run(
-                ["gcloud", "projects", "describe", PROJECT_ID, "--format=value(projectNumber)"],
-                capture_output=True, text=True, timeout=30
-            )
-            project_number = result.stdout.strip()
-
-            if org_id:
-                agent_identity = f"principal://agents.global.org-{org_id}.system.id.goog/resources/aiplatform/projects/{project_number}/locations/{LOCATION}/reasoningEngines/{agent_engine_id}"
-            else:
-                # Use proj- format (observed in recent API responses)
-                agent_identity = f"principal://agents.global.proj-{project_number}.system.id.goog/resources/aiplatform/projects/{project_number}/locations/{LOCATION}/reasoningEngines/{agent_engine_id}"
-
-    except Exception as e:
-        print(f"   ⚠️  Could not determine agent identity: {e}")
-        agent_identity = "<check Google Cloud Console>"
-
+        agent_identity = build_agent_identity(agent_engine_id, effective_identity)
     except Exception as e:
         print(f"   ⚠️  Could not determine agent identity: {e}")
         agent_identity = "<check Google Cloud Console>"
