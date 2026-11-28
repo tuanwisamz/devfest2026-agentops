@@ -8,7 +8,7 @@ from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
-from solutions.guards import model_armor_guard as mag
+from agent.guards import model_armor_guard as mag
 
 TEMPLATE = "projects/p/locations/us-central1/templates/t"
 

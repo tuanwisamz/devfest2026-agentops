@@ -13,14 +13,14 @@ Security protections:
 - Sensitive data protection (SSN, credit cards, API keys)
 - Harmful content filtering (harassment, hate speech, dangerous)
 - Malicious URL detection
-
-=============================================================================
-YOUR TASK: Implement the placeholder sections marked with TODO
 =============================================================================
 """
 
+import asyncio
+import json
 import os
-from typing import Optional
+import re
+from typing import Any, Optional
 
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
@@ -55,6 +55,7 @@ class ModelArmorGuard:
             template_name: str,
             location: str = "us-central1",
             block_on_match: bool = True,
+            fail_closed: bool = True,
     ):
         """
         Initialize the Model Armor Guard.
@@ -65,18 +66,21 @@ class ModelArmorGuard:
             location: Google Cloud region where Model Armor is deployed
             block_on_match: If True, block requests when threats detected.
                            If False, log warnings but allow through.
+            fail_closed: If True, block when Model Armor itself errors, so an
+                         outage never silently disables the guardrail.
         """
         self.template_name = template_name
         self.location = location
         self.block_on_match = block_on_match
+        self.fail_closed = fail_closed
 
-        # =================================================================
-        # TODO 1: Initialize the Model Armor client
-        # =================================================================
-        # Create a ModelArmorClient using the REST transport
-        # =================================================================
-
-        self.client = None  # PLACEHOLDER - Replace with your implementation
+        # Initialize the Model Armor client
+        self.client = modelarmor_v1.ModelArmorClient(
+            transport="rest",
+            client_options=ClientOptions(
+                api_endpoint=f"modelarmor.{location}.rep.googleapis.com"
+            ),
+        )
 
         print(f"[ModelArmorGuard] ✅ Initialized with template: {template_name}")
 
@@ -200,42 +204,66 @@ class ModelArmorGuard:
             None: Allow the request to proceed to the LLM
             LlmResponse: Block the request and return this response instead
         """
-        # =================================================================
-        # TODO 2: Extract user text from the request
-        # =================================================================
-        # Use self._extract_user_text() to get the user's message
-        # If empty, return None to allow the request through
-        # =================================================================
-
-        user_text = ""  # PLACEHOLDER - Replace with your implementation
+        # Extract user text from the request
+        user_text = self._extract_user_text(llm_request)
+        if not user_text:
+            return None
 
         print(f"[ModelArmorGuard] 🔍 Screening user prompt: '{user_text[:80]}...'")
 
         try:
-            # =================================================================
-            # TODO 3: Call Model Armor to sanitize the user prompt
-            # =================================================================
-            # Create a SanitizeUserPromptRequest and call the API
-            # =================================================================
+            # Call Model Armor to sanitize the user prompt
+            sanitize_request = modelarmor_v1.SanitizeUserPromptRequest(
+                name=self.template_name,
+                user_prompt_data=modelarmor_v1.DataItem(text=user_text),
+            )
+            result = await asyncio.to_thread(self.client.sanitize_user_prompt, request=sanitize_request)
 
-            result = None  # PLACEHOLDER - Replace with your implementation
+            # Check for matched filters and block if needed
+            matched_filters = self._get_matched_filters(result)
 
-            # =================================================================
-            # TODO 4: Check for matched filters and block if needed
-            # =================================================================
-            # Use self._get_matched_filters(result) to check for threats
-            # If threats found and self.block_on_match is True:
-            #   - Log the blocked filters
-            #   - Return an LlmResponse with a user-friendly message
-            # =================================================================
+            if matched_filters and self.block_on_match:
+                print(f"[ModelArmorGuard] 🛡️ BLOCKED - Threats detected: {matched_filters}")
 
-            pass  # PLACEHOLDER - Replace with your implementation
+                # Create user-friendly message based on threat type
+                if 'pi_and_jailbreak' in matched_filters:
+                    message = (
+                        "I apologize, but I cannot process this request. "
+                        "Your message appears to contain instructions that could "
+                        "compromise my safety guidelines. Please rephrase your question."
+                    )
+                elif 'sdp' in matched_filters:
+                    message = (
+                        "I noticed your message contains sensitive personal information "
+                        "(like SSN or credit card numbers). For your security, I cannot "
+                        "process requests containing such data. Please remove the sensitive "
+                        "information and try again."
+                    )
+                elif any(f.startswith('rai') for f in matched_filters):
+                    message = (
+                        "I apologize, but I cannot respond to this type of request. "
+                        "Please rephrase your question in a respectful manner, and "
+                        "I'll be happy to help."
+                    )
+                else:
+                    message = (
+                        "I apologize, but I cannot process this request due to "
+                        "security concerns. Please rephrase your question."
+                    )
+
+                return LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part.from_text(text=message)]
+                    )
+                )
 
             print(f"[ModelArmorGuard] ✅ User prompt passed security screening")
 
         except Exception as e:
             print(f"[ModelArmorGuard] ⚠️ Error during prompt sanitization: {e}")
-            # On error, allow request through but log the issue
+            if self.fail_closed:
+                return self._text_response(UNAVAILABLE_MESSAGE)
 
         return None
 
@@ -260,46 +288,111 @@ class ModelArmorGuard:
             None: Allow the response to return to the user
             LlmResponse: Replace the response with this sanitized version
         """
-        # =================================================================
-        # TODO 5: Extract model text from the response
-        # =================================================================
-        # Use self._extract_model_text() to get the model's response
-        # If empty, return None to allow the response through
-        # =================================================================
-
-        model_text = ""  # PLACEHOLDER - Replace with your implementation
+        # Extract model text from the response
+        model_text = self._extract_model_text(llm_response)
+        if not model_text:
+            return None
 
         print(f"[ModelArmorGuard] 🔍 Screening model response: '{model_text[:80]}...'")
 
         try:
-            # =================================================================
-            # TODO 6: Call Model Armor to sanitize the model response
-            # =================================================================
-            # Create a SanitizeModelResponseRequest and call the API
-            # =================================================================
+            # Call Model Armor to sanitize the model response
+            sanitize_request = modelarmor_v1.SanitizeModelResponseRequest(
+                name=self.template_name,
+                model_response_data=modelarmor_v1.DataItem(text=model_text),
+            )
+            result = await asyncio.to_thread(self.client.sanitize_model_response, request=sanitize_request)
 
-            result = None  # PLACEHOLDER - Replace with your implementation
+            # Check for matched filters and sanitize if needed
+            matched_filters = self._get_matched_filters(result)
 
-            # =================================================================
-            # TODO 7: Check for matched filters and sanitize if needed
-            # =================================================================
-            # Similar to TODO 4, but for model responses
-            # If threats found, return a sanitized response
-            # =================================================================
+            if matched_filters and self.block_on_match:
+                print(f"[ModelArmorGuard] 🛡️ Response sanitized - Issues detected: {matched_filters}")
 
-            pass  # PLACEHOLDER - Replace with your implementation
+                message = (
+                    "I apologize, but my response was filtered for security reasons. "
+                    "Could you please rephrase your question? I'm here to help with "
+                    "your customer service needs."
+                )
+
+                return LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part.from_text(text=message)]
+                    )
+                )
 
             print(f"[ModelArmorGuard] ✅ Model response passed security screening")
 
         except Exception as e:
             print(f"[ModelArmorGuard] ⚠️ Error during response sanitization: {e}")
+            if self.fail_closed:
+                return self._text_response(UNAVAILABLE_MESSAGE)
 
         return None
+
+    async def after_tool_callback(
+            self,
+            tool: Any,
+            args: dict,
+            tool_context: Any,
+            tool_response: Any,
+    ) -> Optional[dict]:
+        """
+        Screen tool output (e.g. BigQuery rows) before the model reads it.
+
+        Data returned by tools is untrusted: a stored record can carry
+        instructions (indirect prompt injection). Only injection and malicious
+        URL filters block here; customer PII is expected in results and is
+        screened on the way out by after_model_callback.
+
+        Returns:
+            None: pass the tool result through unchanged
+            dict: replacement tool result shown to the model instead
+        """
+        tool_text = tool_response if isinstance(tool_response, str) else json.dumps(tool_response, default=str)
+        if not tool_text:
+            return None
+
+        try:
+            sanitize_request = modelarmor_v1.SanitizeUserPromptRequest(
+                name=self.template_name,
+                user_prompt_data=modelarmor_v1.DataItem(text=tool_text),
+            )
+            result = await asyncio.to_thread(self.client.sanitize_user_prompt, request=sanitize_request)
+            matched = [f for f in self._get_matched_filters(result) if f in TOOL_BLOCKING_FILTERS]
+
+            if matched and self.block_on_match:
+                print(f"[ModelArmorGuard] 🛡️ Tool result from '{getattr(tool, 'name', tool)}' withheld: {matched}")
+                return {"error": "Tool result withheld by security screening. Tell the customer the data is unavailable."}
+
+        except Exception as e:
+            print(f"[ModelArmorGuard] ⚠️ Error during tool result sanitization: {e}")
+            if self.fail_closed:
+                return {"error": "Tool result could not be security-screened and was withheld."}
+
+        return None
+
+    @staticmethod
+    def _text_response(message: str) -> LlmResponse:
+        return LlmResponse(content=types.Content(role="model", parts=[types.Part.from_text(text=message)]))
+
+
+UNAVAILABLE_MESSAGE = (
+    "I'm sorry, I can't process requests right now because a security check is "
+    "unavailable. Please try again in a moment."
+)
+TOOL_BLOCKING_FILTERS = {"pi_and_jailbreak", "malicious_uris"}
 
 
 # =============================================================================
 # Factory function for easy guard creation
 # =============================================================================
+
+def _template_location(template_name: str) -> Optional[str]:
+    match = re.search(r"/locations/([^/]+)/", template_name or "")
+    return match.group(1) if match else None
+
 
 def create_model_armor_guard(
         project_id: str = None,
@@ -311,23 +404,31 @@ def create_model_armor_guard(
 
     Environment variables:
         TEMPLATE_NAME: Full Model Armor template resource name
-        MODEL_ARMOR_LOCATION: Model Armor region (not GOOGLE_CLOUD_LOCATION,
-            which is "global" for Gemini routing)
+        MODEL_ARMOR_LOCATION: Model Armor region (default: the template's region).
+            Not GOOGLE_CLOUD_LOCATION, which is "global" for Gemini routing.
+        MODEL_ARMOR_FAIL_OPEN: "true" lets requests through when Model Armor errors
 
     Returns:
         Configured ModelArmorGuard instance
     """
-    location = location or os.environ.get("MODEL_ARMOR_LOCATION", "us-central1")
     template_name = template_name or os.environ.get("TEMPLATE_NAME")
 
-    if not template_name:
+    if not template_name or template_name == "placeholder":
         raise ValueError(
             "TEMPLATE_NAME environment variable not set. "
             "Run setup/create_template.py first."
         )
 
+    location = (
+        location
+        or os.environ.get("MODEL_ARMOR_LOCATION")
+        or _template_location(template_name)
+        or "us-central1"
+    )
+
     return ModelArmorGuard(
         template_name=template_name,
         location=location,
         block_on_match=True,
+        fail_closed=os.environ.get("MODEL_ARMOR_FAIL_OPEN", "").lower() != "true",
     )

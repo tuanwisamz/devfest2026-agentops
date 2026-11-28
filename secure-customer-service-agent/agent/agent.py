@@ -7,16 +7,13 @@ A customer service agent with enterprise security guardrails:
 - Model Armor Guard: Blocks prompt injection, sensitive data, harmful content
 - OneMCP BigQuery: Queries customer/order data with least-privilege access
 - Agent Identity: Restricted to customer_service dataset only
-
-=============================================================================
-YOUR TASK: Implement the placeholder sections marked with TODO
 =============================================================================
 """
 
 import os
 from google.adk.agents import LlmAgent
 
-# Import your implementations
+# Import implementations
 from .guards.model_armor_guard import create_model_armor_guard
 from .tools.bigquery_tools import get_bigquery_mcp_toolset, get_customer_service_instructions
 
@@ -26,7 +23,9 @@ from .tools.bigquery_tools import get_bigquery_mcp_toolset, get_customer_service
 # =============================================================================
 
 PROJECT_ID = os.environ.get("GOOGLE_CLOUD_PROJECT") or os.environ.get("PROJECT_ID")
-LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION") or os.environ.get("LOCATION", "us-central1")
+MODEL = os.environ.get("MODEL", "gemini-3.8-flash")
+# Guardrails are on unless explicitly disabled (Lab 2 baseline: ENABLE_MODEL_ARMOR=false)
+ENABLE_MODEL_ARMOR = os.environ.get("ENABLE_MODEL_ARMOR", "true").lower() != "false"
 
 
 # =============================================================================
@@ -88,36 +87,30 @@ def create_agent() -> LlmAgent:
     Returns:
         Configured LlmAgent ready for use
     """
-    # =================================================================
-    # TODO 1: Create the Model Armor guard
-    # =================================================================
-    # Use create_model_armor_guard() to create the security guard
-    # This will read configuration from environment variables
-    # =================================================================
+    # Create the BigQuery MCP toolset
+    bigquery_tools = get_bigquery_mcp_toolset()
 
-    model_armor_guard = None  # PLACEHOLDER - Replace with your implementation
+    # Create the Model Armor guard and the LlmAgent with callbacks
+    # IMPORTANT: Callbacks are passed directly to LlmAgent (not via plugins)
+    # This ensures they work with `adk web` for local testing
+    callbacks = {}
+    if ENABLE_MODEL_ARMOR:
+        model_armor_guard = create_model_armor_guard()
+        callbacks = dict(
+            before_model_callback=model_armor_guard.before_model_callback,
+            after_model_callback=model_armor_guard.after_model_callback,
+            after_tool_callback=model_armor_guard.after_tool_callback,
+        )
+    else:
+        print("[Agent] ⚠️ ENABLE_MODEL_ARMOR=false - running WITHOUT guardrails (baseline mode)")
 
-    # =================================================================
-    # TODO 2: Create the BigQuery MCP toolset
-    # =================================================================
-    # Use get_bigquery_mcp_toolset() to create the BigQuery tools
-    # =================================================================
-
-    bigquery_tools = None  # PLACEHOLDER - Replace with your implementation
-
-    # =================================================================
-    # TODO 3: Create the LlmAgent with callbacks
-    # =================================================================
-    # Create an LlmAgent with:
-    # - model: Use Gemini (e.g., "gemini-3.8-flash", as in the README)
-    # - name: "customer_service_agent"
-    # - instruction: Use get_agent_instructions()
-    # - tools: Include the BigQuery toolset
-    # - before_model_callback: Use model_armor_guard.before_model_callback
-    # - after_model_callback: Use model_armor_guard.after_model_callback
-    # =================================================================
-
-    agent = None  # PLACEHOLDER - Replace with your implementation
+    agent = LlmAgent(
+        model=MODEL,
+        name="customer_service_agent",
+        instruction=get_agent_instructions(),
+        tools=[bigquery_tools],
+        **callbacks,
+    )
 
     return agent
 
@@ -128,12 +121,6 @@ def create_agent() -> LlmAgent:
 # For local development with `adk web`, we create the agent at import time.
 # For Agent Engine deployment, use agent_engine_app.py which handles this.
 
-# =================================================================
-# TODO 4: Create the root_agent instance
-# =================================================================
-# Call create_agent() to create the agent instance
-# =================================================================
-
 # Check if we're running locally (adk web) or being deployed
 # When deployed to Agent Engine, we use lazy initialization
 _RUNNING_IN_AGENT_ENGINE = os.environ.get("AGENT_ENGINE_RUNTIME", "").lower() == "true"
@@ -143,4 +130,5 @@ if _RUNNING_IN_AGENT_ENGINE:
     root_agent = None
 else:
     # Local development: Create agent now for adk web
-    root_agent = None  # PLACEHOLDER - Replace with: root_agent = create_agent()
+    # Create the root_agent instance
+    root_agent = create_agent()

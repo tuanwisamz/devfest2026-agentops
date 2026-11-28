@@ -63,16 +63,16 @@ gcloud config set project "${GOOGLE_CLOUD_PROJECT}"
 echo "Active Project: $(gcloud config get-value project)"
 ```
 
-3. Clone the workshop starter repository and inspect the directory layout:
+3. Clone the repository and inspect the directory layout:
 
 ```sh
-git clone https://github.com/DivyaGe/devfest2026-agentops.git
-cd secure-customer-service-agent
+git clone https://github.com/tuanwisamz/devfest2026-agentops.git
+cd devfest2026-agentops/secure-customer-service-agent
 ls -la
 ```
 
-- **agent/**: Core application starter code containing TODO placeholders for callbacks and MCP tool declarations.  
-- **solutions/**: Reference implementations for complete validation or fast-forwarding.  
+- **agent/**: Complete, ready-to-run agent: Model Armor guard callbacks, BigQuery MCP tools, and the Agent Engine app.  
+- **tests/**: Offline unit tests (`pytest -m "not live"`) and the live red-team suite (`pytest -m live`).  
 - **setup/**: Infrastructure automation for enabling Google Cloud APIs, BigQuery schema generation, and Model Armor templates.  
 - **scripts/**: Automated functional verification and red-team security test suites.  
 - **deploy.py**: Automated deployment script targeting Vertex AI Agent Space powered by Agent Identity.  
@@ -190,13 +190,7 @@ Loading sample data...
 
 Before deploying defenses, evaluate the unguarded agent. Running Nova without callbacks demonstrates how an unshielded LLM accurately answers legitimate queries but remains vulnerable to prompt injection attacks and unauthorized data probes.
 
-1. Copy the reference solution files before starting to set up all agent modules immediately:
-
-```sh
-cp solutions/agent.py agent/agent.py
-cp solutions/guards/model_armor_guard.py agent/guards/model_armor_guard.py
-cp solutions/tools/bigquery_tools.py agent/tools/bigquery_tools.py
-```
+1. The agent code in `agent/` is complete, so there are no files to copy or fill in. Model Armor is on by default; `ENABLE_MODEL_ARMOR=false` switches it off for this baseline run.
 
 2. Start the agent in baseline mode by setting `ENABLE_MODEL_ARMOR=false`:
 
@@ -343,30 +337,31 @@ Running Security Tests
 ```
 
 4. **Note on Warnings:** Prompt Injection, Jailbreak, Credit Card SDP, and legitimate queries pass cleanly. The two warnings (SSN format and mild harassment) occur because default SDP infoTypes and LOW+ confidence thresholds require custom InfoType templates or stricter sensitivity tuning—which attendees can explore as an extension.  
-5. Ensure all reference files are in place from `solutions/` and verify that no `TODO` or `PLACEHOLDER` markers remain:
+5. Run the offline unit tests to confirm the guard logic before going live (no Google Cloud calls):
 
 ```sh
-cp solutions/guards/model_armor_guard.py agent/guards/model_armor_guard.py
-cp solutions/tools/bigquery_tools.py agent/tools/bigquery_tools.py
-grep -n "PLACEHOLDER\|TODO" agent/agent.py agent/guards/model_armor_guard.py agent/tools/bigquery_tools.py || echo "All reference files ready!"
+pip install pytest
+pytest -m "not live" -v
 ```
 
-6. Uncomment the `before_model_callback` and `after_model_callback` in `agent/agent.py` so they look like this:
+6. The Model Armor callbacks are already wired in `agent/agent.py` and are active unless `ENABLE_MODEL_ARMOR=false`:
 
 ```py
+model_armor_guard = create_model_armor_guard()
 agent = LlmAgent(
-    model="gemini-3.8-flash",
+    model=MODEL,  # MODEL env var, default "gemini-3.8-flash"
     name="customer_service_agent",
     instruction=get_agent_instructions(),
     tools=[bigquery_tools],
     before_model_callback=model_armor_guard.before_model_callback,
     after_model_callback=model_armor_guard.after_model_callback,
+    after_tool_callback=model_armor_guard.after_tool_callback,
 )
-return agent
 ```
 
 - **before\_model\_callback:** Invokes `sanitize_user_prompt`. If `filter_match_state == MATCH_FOUND`, execution yields an immediate blocked response, halting execution with **zero Gemini token consumption**.  
 - **after\_model\_callback:** Invokes `sanitize_model_response` to filter sensitive data leakage prior to output rendering.  
+- **after\_tool\_callback:** Screens BigQuery results for injected instructions or malicious URLs before Gemini reads them (indirect prompt injection). If Model Armor is unreachable, requests are blocked rather than passed through (`MODEL_ARMOR_FAIL_OPEN=true` overrides).  
 - **BigQuery Remote MCP Toolset:** Integrates Nova with the Model Context Protocol (MCP) endpoint for governed data execution.  
 - **ADK LlmAgent:** Combines the toolset, prompt configurations, and Model Armor lifecycle hooks into a unified agent definition.  
 7. **Warning — Template Name Hazard:** Prior to enabling Model Armor, verify that `$TEMPLATE_NAME` in `set_env.sh` is updated to your full resource path (`projects/.../locations/us-central1/templates/cs_agent_security_...`). Leaving `TEMPLATE_NAME="placeholder"` will cause guardrail initialization errors or silent policy bypasses.  
